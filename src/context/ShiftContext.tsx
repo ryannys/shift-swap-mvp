@@ -48,10 +48,10 @@ export function ShiftProvider({ children }: { children: React.ReactNode }) {
     if (!shiftToClaim) return;
     setAvailableShifts((prev) => prev.filter((s) => s.id !== id));
     setMySchedule((prev) =>
-      [...prev, { ...shiftToClaim, role: "Server" as const, postedBy: "Self-Claimed", marketplaceState: "neutral" as const }]
+      [...prev, { ...shiftToClaim, postedBy: "Self-Claimed", marketplaceState: "neutral" as const }]
         .sort((a, b) => a.date.localeCompare(b.date))
     );
-    toast.success("Shift claimed! See you on the floor.", { icon: "🎉" });
+    // Note: The toast is already called in BoardTab.tsx or ShiftCard.tsx but we'll leave it here or let BoardTab handle it
   };
 
   // takenByName: the standby employee who is now covering ("Kevin Young", "Rachel Adams", etc.)

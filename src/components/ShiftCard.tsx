@@ -85,24 +85,41 @@ export default function ShiftCard({ shift, index, onClaim, variant = "marketplac
   // Check if this shift was swapped via context (persisted after card unmount/remount)
   const takenByName = swapRecord[shift.date]; // e.g. "Rachel Adams" or undefined (keyed by date for cross-variant stability)
 
-  // Build the SERVERS list for each scenario:
-  //   my_schedule + not yet dropped → Jordan at top
-  //   off_duty with swap record     → takenByName injected, Jordan NOT in list
-  //   off_duty without record        → plain base list
-  const servers: RosterEmployee[] = useMemo(() => {
-    if (isMySchedule && !jordanDropped) {
-      return [{ name: "Jordan Rivera (You)", status: "Self", id: "self-jordan" }, ...baseServers];
+  // For short_staffed marketplace shifts, we inject an (Empty!) slot into the matching role
+  // For my_schedule, we inject Jordan into the matching role
+  const processRoleList = (roleName: string, baseList: RosterEmployee[]) => {
+    let list = [...baseList];
+    const isThisRole = shift.role === roleName;
+    
+    if (isThisRole && isMySchedule && !jordanDropped) {
+      return [{ name: "Jordan Rivera (You)", status: "Self", id: "self-jordan" }, ...list];
     }
-    if ((isOffDuty || jordanDropped) && takenByName) {
-      // Remove the takee from base (they were in standby), inject them into servers
-      const withTakee = [
-        { name: takenByName, status: "Neutral", id: "swap-takee" },
-        ...baseServers.filter(e => e.name !== takenByName),
-      ];
-      return withTakee;
+    
+    // If it's this role, and it's swapped away, inject the taker
+    if (roleName === "Server" && (isOffDuty || jordanDropped) && takenByName) {
+       // Only inject into Servers for backward compatibility with the previous swap logic, 
+       // or we could do it for any role. Let's assume shift.role dictates what they took.
+       if (isThisRole) {
+         return [
+           { name: takenByName, status: "Neutral", id: "swap-takee" },
+           ...list.filter(e => e.name !== takenByName)
+         ];
+       }
     }
-    return baseServers;
-  }, [isMySchedule, isOffDuty, jordanDropped, takenByName, baseServers]);
+    
+    // Inject (Empty!) for short staffed
+    if (state === 'short_staffed' && isThisRole && !isMySchedule) {
+      // replace the last slot with the empty placeholder
+      list[list.length - 1] = { name: "(Empty!)", status: "Empty", id: "empty-slot" };
+    }
+    
+    return list;
+  };
+
+  const bartenders = useMemo(() => processRoleList("Bartender", baseBartenders), [baseBartenders, isMySchedule, jordanDropped, state, shift.role, isOffDuty, takenByName]);
+  const servers = useMemo(() => processRoleList("Server", baseServers), [baseServers, isMySchedule, jordanDropped, state, shift.role, isOffDuty, takenByName]);
+  const hosts = useMemo(() => processRoleList("Host", baseHosts), [baseHosts, isMySchedule, jordanDropped, state, shift.role, isOffDuty, takenByName]);
+
 
   // Build the STANDBY and UNAVAILABLE lists strictly ensuring EVERY employee is accounted for
   const { standbyPool, unavailablePool } = useMemo(() => {
@@ -175,19 +192,22 @@ export default function ShiftCard({ shift, index, onClaim, variant = "marketplac
     if (status === 'Eager')       return 'bg-yellow-500';
     if (status === 'Self')        return 'bg-blue-500';
     if (status === 'Unavailable') return 'bg-red-900/50';
+    if (status === 'Empty')       return 'bg-orange-500';
     return 'bg-slate-500';
   };
 
   const getNameClass = (name: string, status?: string): string => {
     if (name === 'NONE') return 'text-gray-100 italic';
+    if (status === 'Empty') return 'text-orange-500 font-black';
     if (name === 'Jordan Rivera (You)') return 'text-blue-400 font-black';
     if (status === 'Unavailable') return 'text-slate-500';
     return 'text-white';
   };
 
   const getSwapButtonClass = (status: string): string => {
+    if (status === 'Empty') return 'border-orange-500 text-orange-500 hover:bg-orange-500/10';
     if (status === 'Open')  return 'border-green-500 text-green-400 hover:bg-green-500/10';
-    if (status === 'Eager') return 'border-orange-500 text-orange-400 hover:bg-orange-500/10';
+    if (status === 'Eager') return 'border-yellow-500 text-yellow-400 hover:bg-yellow-500/10'; // using yellow instead of orange for eager to diff from empty
     return 'border-blue-500 text-blue-400 hover:bg-blue-500/10';
   };
 
@@ -221,7 +241,7 @@ export default function ShiftCard({ shift, index, onClaim, variant = "marketplac
                 onClick={(e) => { e.stopPropagation(); onClaim(shift.id, emp.status.toLowerCase() as any); setIsModalOpen(false); }}
                 className={`px-4 py-1.5 rounded-lg bg-transparent border text-[10px] font-black uppercase tracking-widest transition-all active:scale-95 ${getSwapButtonClass(emp.status)}`}
               >
-                SWAP
+                {emp.status === 'Empty' ? 'CLAIM' : 'SWAP'}
               </button>
             )}
           </div>
@@ -255,9 +275,9 @@ export default function ShiftCard({ shift, index, onClaim, variant = "marketplac
             </div>
 
             <div className="flex flex-col gap-8 max-h-[60vh] overflow-y-auto pr-2 custom-scrollbar">
-              {renderRosterSection("BARTENDERS", baseBartenders, showSwapInScheduled)}
+              {renderRosterSection("BARTENDERS", bartenders, showSwapInScheduled)}
               {renderRosterSection("SERVERS", servers, showSwapInScheduled)}
-              {renderRosterSection("HOSTS", baseHosts, showSwapInScheduled)}
+              {renderRosterSection("HOSTS", hosts, showSwapInScheduled)}
 
               {/* Standby section */}
               <div className="flex flex-col gap-3 pt-4 border-t border-white/5">
@@ -333,8 +353,8 @@ export default function ShiftCard({ shift, index, onClaim, variant = "marketplac
   }
 
   // --- MARKETPLACE: Available shift ---
-  const bulletColor = state === 'open' ? 'bg-green-500' : (state === 'eager' ? 'bg-yellow-500' : 'bg-blue-500');
-  const textColor   = state === 'open' ? 'text-green-500' : (state === 'eager' ? 'text-yellow-500' : 'text-blue-500');
+  const bulletColor = state === 'open' ? 'bg-green-500' : (state === 'short_staffed' ? 'bg-orange-500' : 'bg-yellow-500');
+  const textColor   = state === 'open' ? 'text-green-500' : (state === 'short_staffed' ? 'text-orange-500' : 'text-yellow-500');
 
   return (
     <>
@@ -344,7 +364,7 @@ export default function ShiftCard({ shift, index, onClaim, variant = "marketplac
           onClick={() => setIsModalOpen(true)}
           className={`text-sm font-bold uppercase tracking-wide hover:underline text-left ${textColor}`}
         >
-          {shift.role} Available • {state === 'open' ? 'Open' : (state === 'eager' ? 'Eager' : 'Short Staffed')}
+          {shift.role} {state === 'short_staffed' ? '- NEEDED (SHORT)' : `Available • ${state === 'open' ? 'Open' : 'Eager'}`}
         </button>
       </div>
       {modalJSX}
