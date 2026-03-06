@@ -10,8 +10,9 @@ interface ShiftContextType {
   mySchedule: Shift[];
   availableShifts: Shift[];
   userProfile: UserProfile;
+  swapRecord: Record<string, string>; // date → name of employee who took it (keyed by shift.date for cross-variant stability)
   claimShift: (id: string) => void;
-  dropShift: (id: string) => void;
+  dropShift: (id: string, date: string, takenByName: string) => void;
   offerShift: (id: string, state: Shift["marketplaceState"]) => void;
   updateProfile: (updates: Partial<UserProfile>) => void;
 }
@@ -20,6 +21,7 @@ const ShiftContext = createContext<ShiftContextType | undefined>(undefined);
 
 export function ShiftProvider({ children }: { children: React.ReactNode }) {
   const [userProfile, setUserProfile] = useState<UserProfile>(MOCK_USER);
+  const [swapRecord, setSwapRecord] = useState<Record<string, string>>({});
 
   const [mySchedule, setMySchedule] = useState<Shift[]>([
     { id: "m1", role: "Server", date: "2026-03-02", dayOfWeek: "Mon", dayNum: "02", month: "MAR", postedBy: "Manager", marketplaceState: "neutral" },
@@ -52,9 +54,12 @@ export function ShiftProvider({ children }: { children: React.ReactNode }) {
     toast.success("Shift claimed! See you on the floor.", { icon: "🎉" });
   };
 
-  const dropShift = (id: string) => {
+  // takenByName: the standby employee who is now covering ("Kevin Young", "Rachel Adams", etc.)
+  // Keyed by date (e.g. "2026-03-04") — stable across both my_schedule & off_duty ShiftCard instances
+  const dropShift = (id: string, date: string, takenByName: string) => {
+    setSwapRecord((prev) => ({ ...prev, [date]: takenByName }));
     setMySchedule((prev) => prev.filter((s) => s.id !== id));
-    toast.success("Shift swapped away. Enjoy your time off!", { icon: "🤝" });
+    toast.success(`Shift swapped to ${takenByName}. Enjoy your time off!`, { icon: "🤝" });
   };
 
   const offerShift = (id: string, state: Shift["marketplaceState"] = "open") => {
@@ -66,7 +71,7 @@ export function ShiftProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <ShiftContext.Provider value={{ mySchedule, availableShifts, userProfile, claimShift, dropShift, offerShift, updateProfile }}>
+    <ShiftContext.Provider value={{ mySchedule, availableShifts, userProfile, swapRecord, claimShift, dropShift, offerShift, updateProfile }}>
       {children}
     </ShiftContext.Provider>
   );

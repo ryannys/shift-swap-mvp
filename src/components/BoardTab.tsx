@@ -7,7 +7,7 @@ import { Shift } from "@/data/mockData";
 import toast from "react-hot-toast";
 
 export default function BoardTab() {
-  const { mySchedule, availableShifts, claimShift } = useShiftContext();
+  const { mySchedule, availableShifts, swapRecord, claimShift } = useShiftContext();
 
   const handleClaim = (id: string, state: string) => {
     claimShift(id);
@@ -48,7 +48,7 @@ export default function BoardTab() {
           const myShift = mySchedule.find((s) => s.date === day.date);
           const availableShift = availableShifts.find((s) => s.date === day.date);
 
-          // Synthetic "off duty" shift object — used to power the read-only roster modal
+          // Synthetic "off duty" shift object — falls back to green Available/Open state
           const offDutyShift: Shift = {
             id: `off-${day.date}`,
             role: "Server",
@@ -57,7 +57,7 @@ export default function BoardTab() {
             dayNum: day.dayNum,
             month: day.month,
             postedBy: "System",
-            marketplaceState: "neutral",
+            marketplaceState: "open",
           };
 
           return (
@@ -97,7 +97,7 @@ export default function BoardTab() {
                     index={i}
                     shift={offDutyShift}
                     onClaim={handleClaim}
-                    variant="off_duty"
+                    variant="marketplace"
                   />
                 )}
               </div>

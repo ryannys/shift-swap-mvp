@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X } from "lucide-react";
 import { Shift } from "@/data/mockData";
@@ -10,18 +10,15 @@ interface ShiftCardProps {
   shift: Shift;
   index: number;
   onClaim: (id: string, state: Shift["marketplaceState"]) => void;
-  variant?: "marketplace" | "my_schedule" | "off_duty";
+  variant?: "marketplace" | "my_schedule";
 }
 
-const generateNames = (count: number) => {
-  const names = [
-    "Sarah Miller", "Michael Thompson", "Jessica Reed", "David Lopez", "Emily Chen",
-    "Chris Baker", "Amanda White", "Jason Rivera", "Nicole Scott", "Brian King",
-    "Lauren Hall", "Kevin Young", "Rachel Adams", "Justin Perez", "Ashley Green",
-    "Matthew Hill", "Stephanie Cook", "Daniel Nelson", "Elizabeth Carter", "Andrew Mitchell"
-  ];
-  return Array.from({ length: count }, (_, j) => names[j % names.length]);
-};
+const ALL_NAMES = [
+  "Sarah Miller", "Michael Thompson", "Jessica Reed", "David Lopez", "Emily Chen",
+  "Chris Baker", "Amanda White", "Jason Rivera", "Nicole Scott", "Brian King",
+  "Lauren Hall", "Kevin Young", "Rachel Adams", "Justin Perez", "Ashley Green",
+  "Matthew Hill", "Stephanie Cook", "Daniel Nelson", "Elizabeth Carter", "Andrew Mitchell"
+];
 
 const PAR_MATRIX: Record<string, Record<string, number>> = {
   MON: { Bartender: 2, Server: 3, Host: 0 },
@@ -33,101 +30,191 @@ const PAR_MATRIX: Record<string, Record<string, number>> = {
   SUN: { Bartender: 2, Server: 4, Host: 1 },
 };
 
+
 type RosterEmployee = { name: string; status: string; id: string };
 
+// Deterministic "random" status based on a seed string so re-renders don't flicker
+const seededStatus = (seed: string): string => {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (Math.imul(31, h) + seed.charCodeAt(i)) | 0;
+  const r = ((h >>> 0) % 100) / 100;
+  if (r > 0.82) return r > 0.91 ? "Eager" : "Open";
+  return "Neutral";
+};
+
 export default function ShiftCard({ shift, index, onClaim, variant = "marketplace" }: ShiftCardProps) {
-  const { dropShift } = useShiftContext();
+  const { dropShift, swapRecord } = useShiftContext();
   const [isModalOpen, setIsModalOpen] = useState(false);
-  // Tracks whether Jordan has dropped this specific shift
+  // Local: tracks whether Jordan has dropped THIS specific shift via local interaction
   const [jordanDropped, setJordanDropped] = useState(false);
 
   const state = shift.marketplaceState;
   const isMySchedule = variant === "my_schedule";
-  const isOffDuty = variant === "off_duty";
+  const isOffDuty    = variant !== "my_schedule";
 
   const dayOfWeek = shift.dayOfWeek.toUpperCase();
   const pars = PAR_MATRIX[dayOfWeek] || { Bartender: 2, Server: 4, Host: 1 };
 
-  const generateRosterForRole = (role: string, count: number): RosterEmployee[] => {
-    if (count === 0) return [{ name: "NONE", status: "Neutral", id: `none-${role}` }];
-    return generateNames(count).map((name, i) => {
-      let status = "Neutral";
-      // Only flag first-slot employees in marketplace view
-      if (role === shift.role && i === 0 && variant === "marketplace") {
-        status = state === 'open' ? 'Open' : state === 'eager' ? 'Eager' : 'Neutral';
-      } else if (Math.random() > 0.8) {
-        status = Math.random() > 0.5 ? "Open" : "Eager";
-      }
-      return { name, status, id: `roster-${role}-${i}` };
+  // Stable roster generation — uses a deterministic seed so re-renders are consistent
+  // Now ensures uniqueness ACROSS roles by passing a shared starting index
+  const generateRosterForRole = useMemo(() => (role: string, count: number, startIndex: number): { roster: RosterEmployee[], nextIndex: number } => {
+    if (count === 0) return { roster: [{ name: "NONE", status: "Neutral", id: `none-${role}` }], nextIndex: startIndex };
+    
+    const roster = Array.from({ length: count }, (_, i) => {
+      // Use startIndex to keep moving forward sequentially, preventing any role overlap
+      const name = ALL_NAMES[(startIndex + i) % ALL_NAMES.length];
+      const status = seededStatus(`${shift.date}-${role}-${i}`);
+      return { name, status, id: `roster-${shift.date}-${role}-${i}` };
     });
-  };
+    
+    return { roster, nextIndex: startIndex + count };
+  }, [shift.date]);
 
-  const bartenders = generateRosterForRole("Bartender", pars.Bartender);
-  const baseServers = generateRosterForRole("Server", pars.Server);
+  // Seed the start index deterministically based on the date string
+  const dateSeed = useMemo(() => {
+    let h = 0;
+    for (let i = 0; i < shift.date.length; i++) h = (Math.imul(31, h) + shift.date.charCodeAt(i)) | 0;
+    return Math.abs(h) % ALL_NAMES.length;
+  }, [shift.date]);
 
-  // Inject Jordan at top of servers when On Duty (and before he drops)
-  const servers: RosterEmployee[] = isMySchedule && !jordanDropped
-    ? [{ name: "Jordan Rivera (You)", status: "Self", id: "self-jordan" }, ...baseServers]
-    : baseServers;
+  // Base lists — stable across renders and strictly deduplicated
+  const { roster: baseBartenders, nextIndex: idx1 } = useMemo(() => generateRosterForRole("Bartender", pars.Bartender, dateSeed), [generateRosterForRole, pars.Bartender, dateSeed]);
+  const { roster: baseServers, nextIndex: idx2 }   = useMemo(() => generateRosterForRole("Server", pars.Server, idx1), [generateRosterForRole, pars.Server, idx1]);
+  const { roster: baseHosts }                      = useMemo(() => generateRosterForRole("Host", pars.Host, idx2), [generateRosterForRole, pars.Host, idx2]);
 
-  const hosts = generateRosterForRole("Host", pars.Host);
+  // Check if this shift was swapped via context (persisted after card unmount/remount)
+  const takenByName = swapRecord[shift.date]; // e.g. "Rachel Adams" or undefined (keyed by date for cross-variant stability)
 
-  // Standby pool — inject Jordan as Neutral after he drops
-  const baseStandby: RosterEmployee[] = [
-    { name: "Kevin Young", status: "Open", id: "standby-1" },
-    { name: "Rachel Adams", status: "Eager", id: "standby-2" },
-    { name: "Justin Perez", status: "Open", id: "standby-3" },
-    { name: "Ashley Green", status: "Neutral", id: "standby-4" },
-  ];
-  // Jordan appears in standby (Neutral/grey) after dropping — visible in both my_schedule post-drop AND off_duty view
-  const standbyPool: RosterEmployee[] = (jordanDropped || isOffDuty)
-    ? [...baseStandby, { name: "Jordan Rivera (You)", status: "Neutral", id: "self-jordan-standby" }]
-    : baseStandby;
+  // Build the SERVERS list for each scenario:
+  //   my_schedule + not yet dropped → Jordan at top
+  //   off_duty with swap record     → takenByName injected, Jordan NOT in list
+  //   off_duty without record        → plain base list
+  const servers: RosterEmployee[] = useMemo(() => {
+    if (isMySchedule && !jordanDropped) {
+      return [{ name: "Jordan Rivera (You)", status: "Self", id: "self-jordan" }, ...baseServers];
+    }
+    if ((isOffDuty || jordanDropped) && takenByName) {
+      // Remove the takee from base (they were in standby), inject them into servers
+      const withTakee = [
+        { name: takenByName, status: "Neutral", id: "swap-takee" },
+        ...baseServers.filter(e => e.name !== takenByName),
+      ];
+      return withTakee;
+    }
+    return baseServers;
+  }, [isMySchedule, isOffDuty, jordanDropped, takenByName, baseServers]);
+
+  // Build the STANDBY and UNAVAILABLE lists strictly ensuring EVERY employee is accounted for
+  const { standbyPool, unavailablePool } = useMemo(() => {
+    // 1. Determine everyone actively sitting in a scheduled slot
+    const scheduledNames = new Set([
+      ...baseBartenders.map(e => e.name),
+      ...baseServers.map(e => e.name),
+      ...baseHosts.map(e => e.name)
+    ]);
+    
+    const jordanIsScheduled = isMySchedule && !jordanDropped;
+    
+    if ((isOffDuty || jordanDropped) && takenByName) {
+      scheduledNames.add(takenByName);
+    }
+    
+    if (jordanIsScheduled) {
+      scheduledNames.add("Jordan Rivera (You)");
+    }
+    
+    // 2. Build the pools from anyone in the global roster NOT scheduled
+    const sPool: RosterEmployee[] = [];
+    const uPool: RosterEmployee[] = [];
+    
+    ALL_NAMES.forEach(name => {
+      if (!scheduledNames.has(name) && name !== "NONE") {
+        // Deterministically assign ~15% of unscheduled staff to "Unavailable"
+        const seedStr = `${shift.date}-unavail-${name}`;
+        let h = 0;
+        for (let i = 0; i < seedStr.length; i++) h = (Math.imul(31, h) + seedStr.charCodeAt(i)) | 0;
+        const r = ((h >>> 0) % 100) / 100;
+        
+        if (r < 0.15) {
+          uPool.push({
+            name,
+            status: "Unavailable",
+            id: `unavailable-${name}`
+          });
+        } else {
+          // For consistent standby status (Open, Eager, Neutral), we reuse the seeded generator
+          sPool.push({
+            name, 
+            status: seededStatus(`${shift.date}-standby-${name}`),
+            id: `standby-${name}`
+          });
+        }
+      }
+    });
+    
+    // 3. Ensure the current user is always present if not scheduled
+    if (!jordanIsScheduled) {
+      sPool.push({ name: "Jordan Rivera (You)", status: "Neutral", id: "self-jordan-standby" });
+    }
+    
+    // Optionally sort so Jordan is always at the bottom, others alphabetical
+    sPool.sort((a, b) => {
+      if (a.name === "Jordan Rivera (You)") return 1;
+      if (b.name === "Jordan Rivera (You)") return -1;
+      return a.name.localeCompare(b.name);
+    });
+    
+    uPool.sort((a, b) => a.name.localeCompare(b.name));
+    
+    return { standbyPool: sPool, unavailablePool: uPool };
+  }, [baseBartenders, baseServers, baseHosts, isMySchedule, isOffDuty, jordanDropped, takenByName, shift.date]);
 
   // --- Helpers ---
   const getDotColor = (status: string): string => {
-    if (status === 'Open') return 'bg-green-500';
-    if (status === 'Eager') return 'bg-yellow-500';
-    if (status === 'Self') return 'bg-blue-500';
-    return 'bg-slate-500'; // Neutral, jordanDropped
+    if (status === 'Open')        return 'bg-green-500';
+    if (status === 'Eager')       return 'bg-yellow-500';
+    if (status === 'Self')        return 'bg-blue-500';
+    if (status === 'Unavailable') return 'bg-red-900/50';
+    return 'bg-slate-500';
   };
 
-  const getNameClass = (name: string): string => {
+  const getNameClass = (name: string, status?: string): string => {
     if (name === 'NONE') return 'text-gray-100 italic';
     if (name === 'Jordan Rivera (You)') return 'text-blue-400 font-black';
+    if (status === 'Unavailable') return 'text-slate-500';
     return 'text-white';
   };
 
   const getSwapButtonClass = (status: string): string => {
-    if (status === 'Open') return 'border-green-500 text-green-400 hover:bg-green-500/10';
+    if (status === 'Open')  return 'border-green-500 text-green-400 hover:bg-green-500/10';
     if (status === 'Eager') return 'border-orange-500 text-orange-400 hover:bg-orange-500/10';
     return 'border-blue-500 text-blue-400 hover:bg-blue-500/10';
   };
 
-  // Drop shift: removes from context + updates local roster state
-  const handleDropShift = (e: React.MouseEvent) => {
+  // SWAP handler: Jordan hands shift to the clicked standby employee
+  const handleDropShift = (e: React.MouseEvent, takenBy: RosterEmployee) => {
     e.stopPropagation();
     setJordanDropped(true);
-    dropShift(shift.id);
+    dropShift(shift.id, shift.date, takenBy.name); // persisted to context, keyed by date for off_duty card lookup
     setIsModalOpen(false);
   };
 
-  // showSwapInScheduled: true only for marketplace view (Jordan is off-duty, wants to pick up a shift)
-  // showSwapInStandby: true only for my_schedule view (Jordan is on duty, wants to hand off)
+  // Button visibility rules:
+  //   Marketplace  → SWAP in scheduled sections only (Jordan claims)
+  //   my_schedule  → SWAP in standby only (Jordan drops)
+  //   off_duty     → no SWAP buttons (read-only)
   const showSwapInScheduled = variant === "marketplace";
-  const showSwapInStandby = variant === "my_schedule";
+  const showSwapInStandby   = variant === "my_schedule";
 
   const renderRosterSection = (label: string, employees: RosterEmployee[], showSwap: boolean) => (
     <div className="flex flex-col gap-3">
       <span className="text-sm font-black text-gray-100 uppercase tracking-widest italic">{label}</span>
       <div className="flex flex-col gap-1">
         {employees.map((emp) => (
-          <div key={emp.id} className="flex items-center justify-between py-2 border-b border-white/5 last:border-0 group">
+          <div key={emp.id} className="flex items-center justify-between py-2 border-b border-white/5 last:border-0">
             <div className="flex items-center gap-3">
               <div className={`w-2 h-2 rounded-full shrink-0 ${getDotColor(emp.status)}`} />
-              <span className={`text-sm font-bold ${getNameClass(emp.name)}`}>
-                {emp.name}
-              </span>
+              <span className={`text-sm font-bold ${getNameClass(emp.name, emp.status)}`}>{emp.name}</span>
             </div>
             {showSwap && emp.status !== 'Neutral' && emp.status !== 'Self' && emp.name !== "NONE" && (
               <button
@@ -168,9 +255,9 @@ export default function ShiftCard({ shift, index, onClaim, variant = "marketplac
             </div>
 
             <div className="flex flex-col gap-8 max-h-[60vh] overflow-y-auto pr-2 custom-scrollbar">
-              {renderRosterSection("BARTENDERS", bartenders, showSwapInScheduled)}
+              {renderRosterSection("BARTENDERS", baseBartenders, showSwapInScheduled)}
               {renderRosterSection("SERVERS", servers, showSwapInScheduled)}
-              {renderRosterSection("HOSTS", hosts, showSwapInScheduled)}
+              {renderRosterSection("HOSTS", baseHosts, showSwapInScheduled)}
 
               {/* Standby section */}
               <div className="flex flex-col gap-3 pt-4 border-t border-white/5">
@@ -180,12 +267,11 @@ export default function ShiftCard({ shift, index, onClaim, variant = "marketplac
                     <div key={emp.id} className="flex items-center justify-between py-2 border-b border-white/5 last:border-0 opacity-80">
                       <div className="flex items-center gap-3">
                         <div className={`w-2 h-2 rounded-full ${getDotColor(emp.status)}`} />
-                        <span className={`text-sm font-bold ${getNameClass(emp.name)}`}>{emp.name}</span>
+                        <span className={`text-sm font-bold ${getNameClass(emp.name, emp.status)}`}>{emp.name}</span>
                       </div>
-                      {/* Show SWAP only for my_schedule: Jordan hands off to Open/Eager standby employees */}
                       {showSwapInStandby && emp.status !== 'Neutral' && emp.id !== 'self-jordan-standby' && (
                         <button
-                          onClick={handleDropShift}
+                          onClick={(e) => handleDropShift(e, emp)}
                           className={`px-4 py-1.5 rounded-lg bg-transparent border text-[10px] font-black uppercase tracking-widest transition-all active:scale-95 ${getSwapButtonClass(emp.status)}`}
                         >
                           SWAP
@@ -195,32 +281,30 @@ export default function ShiftCard({ shift, index, onClaim, variant = "marketplac
                   ))}
                 </div>
               </div>
+              
+              {/* Unavailable section */}
+              {unavailablePool.length > 0 && (
+                <div className="flex flex-col gap-3 pt-4 border-t border-white/5">
+                  <span className="text-sm font-black text-gray-100 uppercase tracking-widest italic leading-none">UNAVAILABLE</span>
+                  <div className="flex flex-col gap-1">
+                    {unavailablePool.map(emp => (
+                      <div key={emp.id} className="flex items-center justify-between py-2 border-b border-white/5 last:border-0 opacity-50">
+                        <div className="flex items-center gap-3">
+                          <div className={`w-2 h-2 rounded-full ${getDotColor(emp.status)}`} />
+                          <span className={`text-sm font-bold ${getNameClass(emp.name, emp.status)}`}>{emp.name}</span>
+                        </div>
+                        {/* CRITICAL: NO SWAP BUTTON ALLOWED HERE */}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </motion.div>
         </motion.div>
       )}
     </AnimatePresence>
   );
-
-  // --- OFF DUTY: Read-only roster view (no SWAP buttons, subtle clickable row) ---
-  if (isOffDuty) {
-    return (
-      <>
-        <div
-          onClick={() => setIsModalOpen(true)}
-          className="flex flex-col justify-center h-full gap-1 ml-4 opacity-40 hover:opacity-70 cursor-pointer transition-opacity group"
-        >
-          <span className="text-sm font-black text-slate-500 uppercase tracking-widest leading-none group-hover:text-slate-400 transition-colors">
-            Off Duty
-          </span>
-          <span className="text-[10px] text-slate-600 font-bold uppercase tracking-tighter group-hover:text-blue-500/50 transition-colors">
-            View roster →
-          </span>
-        </div>
-        {modalJSX}
-      </>
-    );
-  }
 
   // --- ON DUTY: Jordan is scheduled ---
   if (isMySchedule) {
@@ -250,7 +334,7 @@ export default function ShiftCard({ shift, index, onClaim, variant = "marketplac
 
   // --- MARKETPLACE: Available shift ---
   const bulletColor = state === 'open' ? 'bg-green-500' : (state === 'eager' ? 'bg-yellow-500' : 'bg-blue-500');
-  const textColor = state === 'open' ? 'text-green-500' : (state === 'eager' ? 'text-yellow-500' : 'text-blue-500');
+  const textColor   = state === 'open' ? 'text-green-500' : (state === 'eager' ? 'text-yellow-500' : 'text-blue-500');
 
   return (
     <>
