@@ -11,9 +11,11 @@ interface ShiftContextType {
   availableShifts: Shift[];
   userProfile: UserProfile;
   swapRecord: Record<string, string>; // date → name of employee who took it (keyed by shift.date for cross-variant stability)
+  pickupInterests: Record<string, "neutral" | "open" | "eager">; // date → pickup status for unscheduled days
   claimShift: (id: string) => void;
   dropShift: (id: string, date: string, takenByName: string) => void;
   offerShift: (id: string, state: Shift["marketplaceState"]) => void;
+  offerPickup: (date: string, state: "neutral" | "open" | "eager") => void;
   updateProfile: (updates: Partial<UserProfile>) => void;
 }
 
@@ -22,6 +24,7 @@ const ShiftContext = createContext<ShiftContextType | undefined>(undefined);
 export function ShiftProvider({ children }: { children: React.ReactNode }) {
   const [userProfile, setUserProfile] = useState<UserProfile>(MOCK_USER);
   const [swapRecord, setSwapRecord] = useState<Record<string, string>>({});
+  const [pickupInterests, setPickupInterests] = useState<Record<string, "neutral" | "open" | "eager">>({});
 
   const [mySchedule, setMySchedule] = useState<Shift[]>([
     { id: "m1", role: "Server", date: "2026-03-02", dayOfWeek: "Mon", dayNum: "02", month: "MAR", postedBy: "Manager", marketplaceState: "neutral" },
@@ -51,11 +54,8 @@ export function ShiftProvider({ children }: { children: React.ReactNode }) {
       [...prev, { ...shiftToClaim, postedBy: "Self-Claimed", marketplaceState: "neutral" as const }]
         .sort((a, b) => a.date.localeCompare(b.date))
     );
-    // Note: The toast is already called in BoardTab.tsx or ShiftCard.tsx but we'll leave it here or let BoardTab handle it
   };
 
-  // takenByName: the standby employee who is now covering ("Kevin Young", "Rachel Adams", etc.)
-  // Keyed by date (e.g. "2026-03-04") — stable across both my_schedule & off_duty ShiftCard instances
   const dropShift = (id: string, date: string, takenByName: string) => {
     setSwapRecord((prev) => ({ ...prev, [date]: takenByName }));
     setMySchedule((prev) => prev.filter((s) => s.id !== id));
@@ -66,12 +66,16 @@ export function ShiftProvider({ children }: { children: React.ReactNode }) {
     setMySchedule((prev) => prev.map((s) => s.id === id ? { ...s, marketplaceState: state } : s));
   };
 
+  const offerPickup = (date: string, state: "neutral" | "open" | "eager") => {
+    setPickupInterests((prev) => ({ ...prev, [date]: state }));
+  };
+
   const updateProfile = (updates: Partial<UserProfile>) => {
     setUserProfile((prev) => ({ ...prev, ...updates }));
   };
 
   return (
-    <ShiftContext.Provider value={{ mySchedule, availableShifts, userProfile, swapRecord, claimShift, dropShift, offerShift, updateProfile }}>
+    <ShiftContext.Provider value={{ mySchedule, availableShifts, userProfile, swapRecord, pickupInterests, claimShift, dropShift, offerShift, offerPickup, updateProfile }}>
       {children}
     </ShiftContext.Provider>
   );
